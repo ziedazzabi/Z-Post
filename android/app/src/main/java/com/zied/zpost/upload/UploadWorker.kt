@@ -23,6 +23,9 @@ import com.google.firebase.storage.StorageMetadata
 import com.google.firebase.storage.storage
 import com.zied.zpost.R
 import com.zied.zpost.ZPostApp
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.io.File
@@ -49,12 +52,20 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 Uri.fromFile(video),
                 StorageMetadata.Builder().setContentType("video/mp4").build(),
             )
+            val progress = MutableStateFlow(0)
             task.addOnProgressListener { snap ->
-                val pct = (100 * snap.bytesTransferred / maxOf(1L, snap.totalByteCount)).toInt()
-                setProgressAsync(workDataOf(KEY_PROGRESS to pct))
-                notificationManager().notify(NOTIFICATION_ID, notification(pct))
+                progress.value = (100 * snap.bytesTransferred / maxOf(1L, snap.totalByteCount)).toInt()
             }
-            task.await()
+            coroutineScope {
+                val reporter = launch {
+                    progress.collect { pct ->
+                        setProgress(workDataOf(KEY_PROGRESS to pct))
+                        notificationManager().notify(NOTIFICATION_ID, notification(pct))
+                    }
+                }
+                task.await()
+                reporter.cancel()
+            }
 
             val json = JSONObject(meta.readText())
             val doc = hashMapOf<String, Any>(
