@@ -26,12 +26,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Return from account sign-in: zpost://connected?platform=..&ok=1 -->
+            <!-- Return from account sign-in (docs/callback.html forwards here): zpost://callback?code=..&state=.. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="zpost" android:host="connected" />
+                <data android:scheme="zpost" android:host="callback" />
             </intent-filter>
             <!-- Share a video from the gallery or another app straight into Z-Post -->
             <intent-filter>
@@ -42,23 +42,8 @@
         </activity>
 
         <service
-            android:name=".push.PushService"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.google.firebase.MESSAGING_EVENT" />
-            </intent-filter>
-        </service>
-
-        <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
-
-        <meta-data
-            android:name="com.google.firebase.messaging.default_notification_icon"
-            android:resource="@drawable/ic_stat_zpost" />
-        <meta-data
-            android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="results" />
     </application>
 </manifest>

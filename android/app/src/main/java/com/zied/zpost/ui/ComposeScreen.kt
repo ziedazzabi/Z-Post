@@ -50,18 +50,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import com.zied.zpost.data.Account
+import com.zied.zpost.data.Token
 import com.zied.zpost.data.PlatformInfo
-import com.zied.zpost.upload.UploadWorker
+import com.zied.zpost.work.PublishWorker
 import java.util.Locale
 
 @Composable
-fun ComposeScreen(vm: ComposeViewModel, accounts: Map<String, Account>, showMessage: (String) -> Unit) {
+fun ComposeScreen(vm: ComposeViewModel, accounts: Map<String, Token>, showMessage: (String) -> Unit) {
     val ctx = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let(vm::onVideoPicked)
     }
-    val uploads by remember { WorkManager.getInstance(ctx).getWorkInfosByTagFlow(UploadWorker.TAG) }
+    val uploads by remember { WorkManager.getInstance(ctx).getWorkInfosByTagFlow(PublishWorker.TAG) }
         .collectAsState(initial = emptyList())
     val expanded = remember { mutableStateMapOf<String, Boolean>() }
 
@@ -72,14 +72,20 @@ fun ComposeScreen(vm: ComposeViewModel, accounts: Map<String, Account>, showMess
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Uploads in progress
+        // Publishing in progress
         uploads.filter { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }.forEach { w ->
-            val pct = w.progress.getInt(UploadWorker.KEY_PROGRESS, 0)
+            val stage = w.progress.getString(PublishWorker.KEY_STAGE)
             Card {
                 Column(Modifier.padding(12.dp)) {
-                    Text(if (w.state == WorkInfo.State.ENQUEUED) "في انتظار الاتصال بالإنترنت…" else "جارٍ رفع الفيديو $pct%")
+                    Text(
+                        when {
+                            w.state == WorkInfo.State.ENQUEUED -> "في انتظار الاتصال بالإنترنت…"
+                            stage != null -> "جارٍ النشر على $stage…"
+                            else -> "جارٍ التحضير…"
+                        },
+                    )
                     Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
         }

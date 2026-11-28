@@ -11,13 +11,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.zied.zpost.data.LocalPost
 import com.zied.zpost.data.PlatformInfo
-import com.zied.zpost.upload.UploadWorker
+import com.zied.zpost.data.Store
+import com.zied.zpost.data.TargetState
+import com.zied.zpost.work.PublishWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 /** State of the "new post" screen. */
@@ -92,27 +94,31 @@ class ComposeViewModel(app: Application) : AndroidViewModel(app) {
             val postId = UUID.randomUUID().toString()
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    // Copy the video now: the picker's permission may expire before the upload finishes.
+                    // Keep a private copy: the picker's permission may expire before publishing ends.
+                    val file = File(Store.videosDir, "$postId.mp4")
                     ctx.contentResolver.openInputStream(uri)!!.use { input ->
-                        UploadWorker.videoFile(ctx, postId).outputStream().use { input.copyTo(it) }
+                        file.outputStream().use { input.copyTo(it) }
                     }
-                    val captions = JSONObject()
-                    overrides.filter { it.value.isNotBlank() && selected[it.key] == true }
-                        .forEach { (k, v) -> captions.put(k, v.trim()) }
-                    val meta = JSONObject()
-                        .put("caption", caption.trim())
-                        .put("captions", captions)
-                        .put("youtubeTitle", youtubeTitle.trim())
-                        .put("hashtags", JSONArray(hashtags.split(Regex("[\\s,،]+")).filter { it.isNotBlank() }))
-                        .put("aiGenerated", aiGenerated)
-                        .put("platforms", JSONArray(platforms))
-                    UploadWorker.metaFile(ctx, postId).writeText(meta.toString())
+                    Store.addPost(
+                        LocalPost(
+                            id = postId,
+                            createdAt = System.currentTimeMillis(),
+                            caption = caption.trim(),
+                            captions = overrides.filter { it.value.isNotBlank() && selected[it.key] == true }
+                                .mapValues { it.value.trim() },
+                            youtubeTitle = youtubeTitle.trim(),
+                            hashtags = hashtags.split(Regex("[\\s,،]+")).filter { it.isNotBlank() },
+                            aiGenerated = aiGenerated,
+                            videoPath = file.absolutePath,
+                            targets = platforms.associateWith { TargetState("queued") },
+                        ),
+                    )
                 }.isSuccess
             }
             busy = false
             if (ok) {
-                UploadWorker.enqueue(ctx, postId)
-                message = "بدأ الرفع — تابع الحالة في السجل"
+                PublishWorker.enqueue(ctx, postId, platforms)
+                message = "بدأ النشر — تابع الحالة في السجل"
                 reset()
             } else {
                 message = "تعذّرت قراءة الفيديو"

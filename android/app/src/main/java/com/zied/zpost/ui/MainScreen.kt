@@ -1,15 +1,17 @@
 package com.zied.zpost.ui
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -32,9 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.google.firebase.auth.FirebaseUser
-import com.zied.zpost.data.PlatformInfo
-import com.zied.zpost.data.Repo
+import com.zied.zpost.data.Store
+import com.zied.zpost.platforms.Auth
 import kotlinx.coroutines.launch
 
 private data class Tab(val title: String, val icon: ImageVector)
@@ -43,40 +44,39 @@ private val tabs = listOf(
     Tab("نشر", Icons.Filled.Add),
     Tab("السجل", Icons.AutoMirrored.Filled.List),
     Tab("الحسابات", Icons.Filled.Person),
-    Tab("الإحصائيات", Icons.Filled.Star),
+    Tab("الإعدادات", Icons.Filled.Settings),
 )
 
-/** Events coming from outside the screen (sign-in return, shared video, notification tap). */
+/** Events from outside the screen: sign-in return, a shared video, a notification tap. */
 sealed interface AppEvent {
-    data class Connected(val platform: String, val ok: Boolean, val msg: String) : AppEvent
-    data class SharedVideo(val uri: android.net.Uri) : AppEvent
+    data class OAuthCallback(val uri: Uri) : AppEvent
+    data class SharedVideo(val uri: Uri) : AppEvent
     data object OpenHistory : AppEvent
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(user: FirebaseUser, event: AppEvent?, onEventHandled: () -> Unit) {
-    val uid = user.uid
+fun MainScreen(event: AppEvent?, onEventHandled: () -> Unit) {
     val composeVm: ComposeViewModel = viewModel()
-    val accounts by remember(uid) { Repo.accountsFlow(uid) }.collectAsState(initial = emptyMap())
-    val posts by remember(uid) { Repo.postsFlow(uid) }.collectAsState(initial = emptyList())
+    val accounts by Store.tokens.collectAsState()
+    val posts by Store.posts.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val show: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
 
     val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    LaunchedEffect(uid) {
+    LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        runCatching { Repo.saveFcmToken() }
     }
 
     LaunchedEffect(event) {
         when (event) {
-            is AppEvent.Connected -> {
+            is AppEvent.OAuthCallback -> {
                 tab = 2
-                val label = PlatformInfo.of(event.platform)?.label ?: ""
-                show(if (event.ok) "تم ربط $label: ${event.msg}" else "تعذّر ربط $label ${event.msg}")
+                runCatching { Auth.complete(event.uri) }
+                    .onSuccess { (p, t) -> show("تم ربط ${p.label}: ${t.name}") }
+                    .onFailure { show("تعذّر الربط: ${it.message}") }
             }
             is AppEvent.SharedVideo -> { tab = 0; composeVm.onVideoPicked(event.uri) }
             AppEvent.OpenHistory -> tab = 1
@@ -100,13 +100,12 @@ fun MainScreen(user: FirebaseUser, event: AppEvent?, onEventHandled: () -> Unit)
             }
         },
     ) { padding ->
-        val m = Modifier.padding(padding)
-        androidx.compose.foundation.layout.Box(m) {
+        Box(Modifier.padding(padding)) {
             when (tab) {
                 0 -> ComposeScreen(composeVm, accounts, show)
-                1 -> HistoryScreen(uid, posts, show)
-                2 -> AccountsScreen(accounts, user.email, show)
-                else -> StatsScreen(posts)
+                1 -> HistoryScreen(posts, show)
+                2 -> AccountsScreen(accounts, show, openSettings = { tab = 3 })
+                else -> SettingsScreen(show)
             }
         }
     }

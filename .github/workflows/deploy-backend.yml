@@ -1,12 +1,10 @@
-name: Deploy backend
+name: Deploy backend (Firebase version, optional)
 
+# Only for the server version of Z-Post (needs Firebase on the Blaze plan). The phone-only app does not use it.
 # Deploys the Cloud Functions + Firestore/Storage rules, and copies the platform keys
 # from GitHub secrets into Firebase Secret Manager. Run it from the Actions tab.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ["functions/src/**", "firestore.rules", "storage.rules", "firebase.json"]
 
 jobs:
   deploy:

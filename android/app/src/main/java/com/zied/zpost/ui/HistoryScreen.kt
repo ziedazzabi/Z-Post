@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,10 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,37 +38,56 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.zied.zpost.data.LocalPost
 import com.zied.zpost.data.PlatformInfo
-import com.zied.zpost.data.Post
-import com.zied.zpost.data.Repo
-import com.zied.zpost.data.Target
+import com.zied.zpost.data.Store
+import com.zied.zpost.data.TargetState
 import com.zied.zpost.data.postStatusLabel
 import com.zied.zpost.data.targetStatusLabel
-import kotlinx.coroutines.launch
+import com.zied.zpost.work.PublishWorker
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
-fun HistoryScreen(uid: String, posts: List<Post>, showMessage: (String) -> Unit) {
-    if (posts.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("لا توجد منشورات بعد", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        return
-    }
+fun HistoryScreen(posts: List<LocalPost>, showMessage: (String) -> Unit) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(posts, key = { it.id }) { PostCard(uid, it, showMessage) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatTile("منشورات", posts.size.toString(), Modifier.weight(1f))
+                StatTile("على كل المنصات", posts.count { it.status == "done" }.toString(), Modifier.weight(1f))
+                StatTile("تحتاج متابعة", posts.count { it.status == "partial" || it.status == "failed" }.toString(), Modifier.weight(1f))
+            }
+        }
+        if (posts.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
+                    Text("لا توجد منشورات بعد", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        items(posts, key = { it.id }) { PostCard(it, showMessage) }
     }
 }
 
 @Composable
-private fun PostCard(uid: String, post: Post, showMessage: (String) -> Unit) {
-    val targets by remember(post.id) { Repo.targetsFlow(uid, post.id) }.collectAsState(initial = emptyList())
-    val scope = rememberCoroutineScope()
+private fun StatTile(label: String, value: String, modifier: Modifier) {
+    Card(modifier) {
+        Column(Modifier.padding(12.dp)) {
+            Text(value, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary)
+            Text(label, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun PostCard(post: LocalPost, showMessage: (String) -> Unit) {
     val ctx = LocalContext.current
     val date = remember(post.createdAt) {
-        post.createdAt?.let { SimpleDateFormat("d MMM yyyy · HH:mm", Locale("ar")).format(it) } ?: "الآن"
+        SimpleDateFormat("d MMM yyyy · HH:mm", Locale("ar")).format(Date(post.createdAt))
     }
+    val targets = post.targets.entries.sortedBy { PlatformInfo.of(it.key)?.ordinal ?: 99 }
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp)) {
@@ -80,30 +97,34 @@ private fun PostCard(uid: String, post: Post, showMessage: (String) -> Unit) {
                         post.caption.lineSequence().firstOrNull { it.isNotBlank() } ?: "بدون وصف",
                         fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
-                    Text("$date · ${postStatusLabel(post.status)}", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "$date · ${postStatusLabel(post.status)}", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                IconButton(onClick = {
-                    scope.launch { runCatching { Repo.deletePost(uid, post.id) }.onFailure { showMessage("تعذّر الحذف") } }
-                }) { Icon(Icons.Filled.Delete, contentDescription = "حذف من السجل") }
+                IconButton(onClick = { Store.deletePost(post.id) }) {
+                    Icon(Icons.Filled.Delete, contentDescription = "حذف من السجل")
+                }
             }
-            Spacer(Modifier.padding(4.dp))
-            targets.forEach { t -> TargetRow(t, onOpen = {
-                t.url?.let { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) }
-            }, onRetry = {
-                scope.launch {
-                    runCatching { Repo.retry(uid, post.id, t.platform) }
-                        .onSuccess { showMessage("أُعيدت المحاولة على ${PlatformInfo.of(t.platform)?.label}") }
-                        .onFailure { showMessage("تعذّرت إعادة المحاولة") }
-                }
-            }) }
+            Spacer(Modifier.height(6.dp))
+            targets.forEach { (platform, t) ->
+                TargetRow(
+                    platform, t,
+                    onOpen = { t.url?.let { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) } },
+                    onRetry = {
+                        Store.updateTarget(post.id, platform, TargetState("queued"))
+                        PublishWorker.enqueue(ctx, post.id, listOf(platform))
+                        showMessage("أُعيدت المحاولة على ${PlatformInfo.of(platform)?.label}")
+                    },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun TargetRow(t: Target, onOpen: () -> Unit, onRetry: () -> Unit) {
-    val p = PlatformInfo.of(t.platform)
+private fun TargetRow(platform: String, t: TargetState, onOpen: () -> Unit, onRetry: () -> Unit) {
+    val p = PlatformInfo.of(platform)
     val statusColor = when (t.status) {
         "published" -> Color(0xFF22C55E)
         "draft" -> Color(0xFFF59E0B)
@@ -114,7 +135,7 @@ private fun TargetRow(t: Target, onOpen: () -> Unit, onRetry: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(10.dp).clip(CircleShape).background(p?.color ?: Color.Gray))
             Spacer(Modifier.width(8.dp))
-            Text(p?.label ?: t.platform, modifier = Modifier.weight(1f))
+            Text(p?.label ?: platform, modifier = Modifier.weight(1f))
             AssistChip(onClick = {}, label = { Text(targetStatusLabel(t.status), color = statusColor) })
             if (t.url != null) TextButton(onClick = onOpen) { Text("فتح") }
             if (t.status == "failed") IconButton(onClick = onRetry) {
@@ -123,7 +144,7 @@ private fun TargetRow(t: Target, onOpen: () -> Unit, onRetry: () -> Unit) {
         }
         (t.error ?: t.note)?.let {
             Text(
-                it, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                it, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis,
                 color = if (t.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 18.dp),
             )
